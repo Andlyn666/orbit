@@ -30,6 +30,7 @@ async function main() {
   assert.equal(detail?.messages.some((message) => message.role === "mira"), true);
   assert.equal(detail?.messages.some((message) => message.role === "kai"), true);
   assert.equal(events.includes("done"), true);
+  assert.equal(events.includes("page"), true);
 
   await resetDb();
   detail = await getProjectDetail(id);

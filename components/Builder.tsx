@@ -7,9 +7,20 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 
 type SseData = {
   agent?: "mira" | "kai";
-  status?: "started" | "done";
+  status?: "started" | "done" | "kept";
   code?: string;
   message?: string;
+  path?: string;
+  index?: number;
+  total?: number;
+  saved?: boolean;
+};
+
+type PageProgress = {
+  path: string;
+  index: number;
+  total: number;
+  status: "started" | "done" | "kept";
 };
 
 export function Builder({ detail }: { detail: ProjectDetail }) {
@@ -26,7 +37,9 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState("");
   const [livePath, setLivePath] = useState(detail.project.publishedSlug ? `/p/${detail.project.publishedSlug}` : "");
+  const [pageProgress, setPageProgress] = useState<PageProgress | null>(null);
   const started = useRef(false);
+  const filesKey = useRef(fileSignature(detail.version));
 
   async function refresh() {
     const response = await fetch(`/api/projects/${detail.project.id}`);
@@ -39,6 +52,11 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
     const files = data.version?.files ?? [];
     setPage((current) => (files.some((file) => file.path === current) ? current : files[0]?.path || current));
     setSelectedFile((current) => (files.some((file) => file.path === current) ? current : files[0]?.path || current));
+    const signature = fileSignature(data.version);
+    if (signature !== filesKey.current) {
+      filesKey.current = signature;
+      setRefreshKey((value) => value + 1);
+    }
   }
 
   async function poll() {
@@ -50,6 +68,11 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
       setProject(data.project);
       setVersion(data.version);
       setMessages(data.messages);
+      const signature = fileSignature(data.version);
+      if (signature !== filesKey.current) {
+        filesKey.current = signature;
+        setRefreshKey((value) => value + 1);
+      }
       if (data.project.status === "ready" || data.project.status === "error") return;
     }
   }
@@ -74,8 +97,16 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
         }
         if (event === "agent" && data.status === "done") {
           setLogs((current) => [...current, data.agent === "mira" ? "Mira finished the plan." : "Kai finished the pages."]);
+          if (data.agent === "kai") setPageProgress(null);
           await refresh();
           setRefreshKey((value) => value + 1);
+        }
+        if (event === "page" && data.path && data.index && data.total && data.status) {
+          const progress = { path: data.path, index: data.index, total: data.total, status: data.status };
+          setPageProgress(progress);
+          setLogs((current) => [...current, pageLog(progress)]);
+          if (data.status !== "started") setPage(data.path);
+          if (data.saved) await refresh();
         }
         if (event === "error") {
           if (data.code === "already_running") {
@@ -146,8 +177,8 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
           <div className="truncate text-lg font-semibold">{project.title}</div>
         </div>
         <div className="flex items-center gap-2">
-          <span className="hidden rounded-full border border-[#343434] px-3 py-1 text-xs text-[#a3a3a3] sm:inline">
-            {busy ? "Working" : statusLabel(project.status)}
+          <span className="rounded-full border border-[#343434] px-3 py-1 text-xs text-[#a3a3a3]">
+            {busy ? workingLabel(pageProgress) : statusLabel(project.status)}
           </span>
           <button
             type="button"
@@ -318,11 +349,14 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
           </div>
           <div className="min-h-0 flex-1 overflow-auto bg-[#0e0e0e] p-4">
             {files.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-sm text-[#a3a3a3]">
-                {busy ? "The preview appears when Kai finishes the pages." : "No preview yet."}
+              <div className="flex h-full items-center justify-center px-6 text-center text-sm text-[#a3a3a3]">
+                {busy ? workingLabel(pageProgress) : "No preview yet."}
               </div>
             ) : (
               <div className={device === "mobile" ? "mx-auto h-full w-[390px] max-w-full" : "h-full w-full"}>
+                {pageProgress?.status === "started" ? (
+                  <p className="mb-3 text-sm text-[#a3a3a3]">{pageLog(pageProgress)}</p>
+                ) : null}
                 <iframe title="Site preview" sandbox="allow-scripts" src={previewSrc} className="h-full min-h-[640px] w-full rounded-xl bg-white" />
               </div>
             )}
@@ -334,6 +368,22 @@ export function Builder({ detail }: { detail: ProjectDetail }) {
       </div>
     </div>
   );
+}
+
+function fileSignature(version: ProjectDetail["version"]): string {
+  return (version?.files ?? []).map((file) => `${file.path}:${file.html.length}`).join("|");
+}
+
+function pageLog(progress: PageProgress): string {
+  const place = `${progress.index} of ${progress.total}`;
+  if (progress.status === "started") return `Kai is writing ${progress.path} (${place}).`;
+  if (progress.status === "kept") return `Kai kept ${progress.path} (${place}).`;
+  return `Kai wrote ${progress.path} (${place}).`;
+}
+
+function workingLabel(progress: PageProgress | null): string {
+  if (!progress) return "Kai is preparing the pages.";
+  return pageLog(progress);
 }
 
 function seedLogs(detail: ProjectDetail): string[] {

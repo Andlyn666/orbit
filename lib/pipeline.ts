@@ -76,7 +76,7 @@ export async function generateProject(projectId: string, send: Send, complete: C
     send("agent", { agent: "kai", status: "started" });
     const built = await buildFromPlan(plan, detail.version?.files ?? [], complete, async (files) => {
       await updateVersionFiles(versionId!, files);
-    });
+    }, send);
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready", plan.title);
     send("agent", { agent: "kai", status: "done" });
@@ -115,7 +115,7 @@ export async function reviseProject(projectId: string, instruction: string, send
     await setProjectStatus(projectId, "revising");
     await addMessage(projectId, "user", text);
     send("agent", { agent: "kai", status: "started" });
-    const built = await reviseFromPlan(detail.version.plan, detail.version.files, text, complete);
+    const built = await reviseFromPlan(detail.version.plan, detail.version.files, text, complete, send);
     await insertVersion(projectId, detail.version.plan, built.files);
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready");
@@ -138,21 +138,36 @@ async function buildFromPlan(
   existingFiles: SiteFile[],
   complete: Complete,
   onProgress: (files: SiteFile[]) => Promise<void>,
+  send: Send,
 ): Promise<{ summary: string; files: SiteFile[] }> {
   const saved = new Map(existingFiles.map((file) => [file.path, file.html]));
   const files: SiteFile[] = [];
-  for (const page of plan.pages) {
-    const html = saved.get(page.path) ?? (await writePage(plan, page, complete));
+  const total = plan.pages.length;
+  for (const [offset, page] of plan.pages.entries()) {
+    const index = offset + 1;
+    const kept = saved.get(page.path);
+    if (!kept) send("page", { path: page.path, index, total, status: "started" });
+    const html = kept ?? (await writePage(plan, page, complete));
     saved.set(page.path, html);
     files.push({ path: page.path, html });
     await onProgress(files);
+    send("page", { path: page.path, index, total, status: kept ? "kept" : "done", saved: true });
   }
   return { summary: `Built ${files.length} pages.`, files };
 }
 
-async function reviseFromPlan(plan: SitePlan, currentFiles: SiteFile[], instruction: string, complete: Complete): Promise<{ summary: string; files: SiteFile[] }> {
+async function reviseFromPlan(
+  plan: SitePlan,
+  currentFiles: SiteFile[],
+  instruction: string,
+  complete: Complete,
+  send: Send,
+): Promise<{ summary: string; files: SiteFile[] }> {
   const files: SiteFile[] = [];
-  for (const page of plan.pages) {
+  const total = plan.pages.length;
+  for (const [offset, page] of plan.pages.entries()) {
+    const index = offset + 1;
+    send("page", { path: page.path, index, total, status: "started" });
     const current = currentFiles.find((file) => file.path === page.path);
     const raw = await complete(
       [
@@ -165,6 +180,7 @@ async function reviseFromPlan(plan: SitePlan, currentFiles: SiteFile[], instruct
       5000,
     );
     files.push(assertFiles(parseModelJson(raw), { ...plan, pages: [page] }).files[0]);
+    send("page", { path: page.path, index, total, status: "done", saved: false });
   }
   return { summary: "Updated the site.", files };
 }

@@ -17,7 +17,7 @@ Orbit 是一个网站工作室。一段提示词会变成一个小型静态网�
 
 1. `POST /api/projects` 保存提示词并返回项目 id。最初的标题是提示词的前 60 个字符。
 2. 构建器打开 `/studio/[projectId]`。项目状态仍是 `draft`、`planning` 或 `building` 时，客户端调用 `POST /api/projects/[projectId]/generate`。
-3. 生成和修改都用 server-sent events 返回进度。某个 Agent 开始或结束时，客户端更新构建日志，然后重新加载项目。
+3. 生成和修改都用 server-sent events 返回进度。某个 Agent 开始或结束时，客户端更新构建日志。Kai 每开始或写完一页，也会发出 `page` 事件，日志和预览会显示“正在写哪一页，第几页，共几页”。已经写入数据库的页面会立刻刷新预览。
 4. 修改是 `POST /api/projects/[projectId]/revise`，请求体为 `{ "message": "..." }`。这一步只运行 Kai。
 5. 发布会钉住当前版本。下载把该版本打成 `site.zip`。
 
@@ -79,7 +79,7 @@ Kai 每写完一页，就把已完成的页面写进当前版本。重试时，�
 /api/preview/{projectId}/{page}
 ```
 
-这个路由读取最新版本并返回对应页面。构建进行中，Mira 或 Kai 报告 `done` 时，客户端会刷新项目。iframe 的 `src` 带上版本 id 和一个刷新计数，浏览器因此会加载新的 HTML。
+这个路由读取最新版本并返回对应页面。Kai 每保存一页，客户端就重新读取项目。iframe 的 `src` 带上版本 id 和一个刷新计数；文件内容变化时计数也会增加，浏览器因此会加载新的 HTML。
 
 公开站点由同一套渲染逻辑提供，地址是 `/p/{slug}/{page}`。只访问 `/p/{slug}` 时返回 `index.html`。没有扩展名的路径会补上 `.html`。含 `..` 或反斜杠的路径会被拒绝。
 
