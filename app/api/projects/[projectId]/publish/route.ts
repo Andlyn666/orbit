@@ -1,5 +1,6 @@
 import { getProjectDetail, publishProject } from "@/lib/db";
 import { slugify } from "@/lib/html";
+import { log } from "@/lib/log";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +17,9 @@ export async function POST(_request: Request, context: { params: Promise<{ proje
   } catch {
     const fallback = slugify(detail.version.plan.title);
     await publishProject(projectId, detail.version.id, fallback);
+    log("warn", "project.publish", { projectId, slug: fallback, replaced: true });
     return Response.json({ slug: fallback, path: `/p/${fallback}` });
   }
+  log("info", "project.publish", { projectId, slug, replaced: false });
   return Response.json({ slug, path: `/p/${slug}` });
 }

@@ -1,6 +1,7 @@
 import { addMessage, getProjectDetail, insertVersion, setProjectStatus, updateVersionFiles } from "./db";
 import { assertFiles, assertPlan } from "./html";
 import { chat, parseModelJson } from "./llm";
+import { log } from "./log";
 import type { SiteFile, SitePlan } from "./types";
 
 export type Complete = (messages: { role: "system" | "user"; content: string }[], maxTokens: number) => Promise<string>;
@@ -33,18 +34,23 @@ Rules:
 - When asked for one page, return only that page.`;
 
 export async function generateProject(projectId: string, send: Send, complete: Complete = chat): Promise<void> {
+  const started = Date.now();
   if (running.has(projectId)) {
+    log("warn", "generate.busy", { projectId });
     send("error", { code: "already_running", message: "This project is already building." });
     return;
   }
   running.add(projectId);
+  log("info", "generate.start", { projectId });
   try {
     const detail = await getProjectDetail(projectId);
     if (!detail) {
+      log("warn", "generate.missing", { projectId });
       send("error", { message: "Project not found." });
       return;
     }
     if (detail.project.status === "ready" && detail.version?.files.length) {
+      log("info", "generate.ready", { projectId, skipped: true, ms: Date.now() - started });
       send("agent", { agent: "kai", status: "done" });
       send("done", {});
       return;
@@ -56,6 +62,8 @@ export async function generateProject(projectId: string, send: Send, complete: C
     if (!plan) {
       await setProjectStatus(projectId, "planning");
       send("agent", { agent: "mira", status: "started" });
+      log("info", "mira.start", { projectId });
+      const miraStarted = Date.now();
       const raw = await complete(
         [
           { role: "system", content: PLANNER_SYSTEM },
@@ -67,6 +75,7 @@ export async function generateProject(projectId: string, send: Send, complete: C
       versionId = await insertVersion(projectId, plan, []);
       await setProjectStatus(projectId, "building", plan.title);
       await addMessage(projectId, "mira", plan.brief);
+      log("info", "mira.done", { projectId, pages: plan.pages.length, ms: Date.now() - miraStarted });
       send("agent", { agent: "mira", status: "done" });
     } else {
       await setProjectStatus(projectId, "building");
@@ -74,15 +83,18 @@ export async function generateProject(projectId: string, send: Send, complete: C
 
     if (!versionId) versionId = await insertVersion(projectId, plan, []);
     send("agent", { agent: "kai", status: "started" });
-    const built = await buildFromPlan(plan, detail.version?.files ?? [], complete, async (files) => {
+    log("info", "kai.start", { projectId, pages: plan.pages.length, mode: "build" });
+    const built = await buildFromPlan(projectId, plan, detail.version?.files ?? [], complete, async (files) => {
       await updateVersionFiles(versionId!, files);
     }, send);
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready", plan.title);
+    log("info", "generate.ready", { projectId, pages: built.files.length, ms: Date.now() - started });
     send("agent", { agent: "kai", status: "done" });
     send("done", {});
   } catch (error) {
     const message = error instanceof Error ? error.message : "The build failed.";
+    log("error", "generate.failed", { projectId, message, ms: Date.now() - started });
     await setProjectStatus(projectId, "error").catch(() => undefined);
     await addMessage(projectId, "system", message).catch(() => undefined);
     send("error", { message });
@@ -102,27 +114,34 @@ export async function reviseProject(projectId: string, instruction: string, send
     return;
   }
   if (running.has(projectId)) {
+    log("warn", "revise.busy", { projectId });
     send("error", { code: "already_running", message: "This project is already building." });
     return;
   }
   running.add(projectId);
+  const started = Date.now();
+  log("info", "revise.start", { projectId });
   try {
     const detail = await getProjectDetail(projectId);
     if (!detail?.version?.plan || detail.version.files.length === 0) {
+      log("warn", "revise.missing", { projectId });
       send("error", { message: "Build the site before asking for a change." });
       return;
     }
     await setProjectStatus(projectId, "revising");
     await addMessage(projectId, "user", text);
     send("agent", { agent: "kai", status: "started" });
-    const built = await reviseFromPlan(detail.version.plan, detail.version.files, text, complete, send);
+    log("info", "kai.start", { projectId, pages: detail.version.plan.pages.length, mode: "revise" });
+    const built = await reviseFromPlan(projectId, detail.version.plan, detail.version.files, text, complete, send);
     await insertVersion(projectId, detail.version.plan, built.files);
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready");
+    log("info", "revise.ready", { projectId, pages: built.files.length, ms: Date.now() - started });
     send("agent", { agent: "kai", status: "done" });
     send("done", {});
   } catch (error) {
     const message = error instanceof Error ? error.message : "The revision failed.";
+    log("error", "revise.failed", { projectId, message, ms: Date.now() - started });
     const current = await getProjectDetail(projectId).catch(() => null);
     if (current?.version?.files.length) await setProjectStatus(projectId, "ready").catch(() => undefined);
     else await setProjectStatus(projectId, "error").catch(() => undefined);
@@ -134,6 +153,7 @@ export async function reviseProject(projectId: string, instruction: string, send
 }
 
 async function buildFromPlan(
+  projectId: string,
   plan: SitePlan,
   existingFiles: SiteFile[],
   complete: Complete,
@@ -146,17 +166,23 @@ async function buildFromPlan(
   for (const [offset, page] of plan.pages.entries()) {
     const index = offset + 1;
     const kept = saved.get(page.path);
-    if (!kept) send("page", { path: page.path, index, total, status: "started" });
+    const pageStarted = Date.now();
+    if (!kept) {
+      send("page", { path: page.path, index, total, status: "started" });
+      log("info", "page.start", { projectId, path: page.path, index, total, mode: "build" });
+    }
     const html = kept ?? (await writePage(plan, page, complete));
     saved.set(page.path, html);
     files.push({ path: page.path, html });
     await onProgress(files);
+    log("info", kept ? "page.kept" : "page.done", { projectId, path: page.path, index, total, mode: "build", ms: Date.now() - pageStarted });
     send("page", { path: page.path, index, total, status: kept ? "kept" : "done", saved: true });
   }
   return { summary: `Built ${files.length} pages.`, files };
 }
 
 async function reviseFromPlan(
+  projectId: string,
   plan: SitePlan,
   currentFiles: SiteFile[],
   instruction: string,
@@ -167,7 +193,9 @@ async function reviseFromPlan(
   const total = plan.pages.length;
   for (const [offset, page] of plan.pages.entries()) {
     const index = offset + 1;
+    const pageStarted = Date.now();
     send("page", { path: page.path, index, total, status: "started" });
+    log("info", "page.start", { projectId, path: page.path, index, total, mode: "revise" });
     const current = currentFiles.find((file) => file.path === page.path);
     const raw = await complete(
       [
@@ -180,6 +208,7 @@ async function reviseFromPlan(
       5000,
     );
     files.push(assertFiles(parseModelJson(raw), { ...plan, pages: [page] }).files[0]);
+    log("info", "page.done", { projectId, path: page.path, index, total, mode: "revise", ms: Date.now() - pageStarted });
     send("page", { path: page.path, index, total, status: "done", saved: false });
   }
   return { summary: "Updated the site.", files };

@@ -1,6 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 import fs from "fs";
 import path from "path";
+import { log } from "./log";
 import { messages, projects, versions } from "./schema";
 import type { ChatMessage, ProjectDetail, ProjectStatus, ProjectSummary, SiteFile, SitePlan, VersionSnapshot } from "./types";
 
@@ -67,6 +68,7 @@ async function openDb(): Promise<Handle> {
     const { drizzle } = await import("drizzle-orm/node-postgres");
     const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
     for (const statement of SCHEMA_SQL) await pool.query(statement);
+    log("info", "db.open", { driver: "postgres" });
     return {
       db: drizzle(pool) as unknown as OrbitDb,
       close: () => pool.end(),
@@ -80,6 +82,7 @@ async function openDb(): Promise<Handle> {
   const client = new PGlite(dataDir);
   await client.waitReady;
   for (const statement of SCHEMA_SQL) await client.exec(statement);
+  log("info", "db.open", { driver: "pglite" });
   return {
     db: drizzle(client) as unknown as OrbitDb,
     close: () => client.close(),

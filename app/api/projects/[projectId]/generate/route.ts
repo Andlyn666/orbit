@@ -1,4 +1,5 @@
 import { getProjectDetail } from "@/lib/db";
+import { log } from "@/lib/log";
 import { generateProject } from "@/lib/pipeline";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
 import { sseResponse } from "@/lib/sse";
@@ -13,6 +14,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   if (!detail) return Response.json({ error: "Project not found." }, { status: 404 });
   const needsModel = !(detail.project.status === "ready" && (detail.version?.files.length ?? 0) > 0);
   if (needsModel && !allowRequest(clientKey(request))) {
+    log("warn", "generate.limited", { projectId });
     return Response.json(
       { error: "Too many builds were started from this network. Wait a few minutes and try again." },
       { status: 429 },

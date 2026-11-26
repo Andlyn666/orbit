@@ -1,3 +1,5 @@
+import { log } from "./log";
+
 type ChatMessage = {
   role: "system" | "user";
   content: string;
@@ -19,17 +21,22 @@ export async function chat(messages: ChatMessage[], maxTokens: number): Promise<
     max_tokens: maxTokens,
     ...modelOptions(model),
   };
+  const started = Date.now();
+  log("info", "llm.request", { model, maxTokens });
 
   let response = await post(url, key, { ...body, response_format: { type: "json_object" } });
   if (!response.ok && response.status < 500) {
     const detail = await response.text();
     if (/response_format|json_object|unsupported/i.test(detail)) {
+      log("info", "llm.retry", { model, status: response.status });
       response = await post(url, key, body);
     } else {
+      log("error", "llm.failed", { model, status: response.status, ms: Date.now() - started });
       throw new Error(`The model request failed (${response.status}).`);
     }
   }
   if (!response.ok) {
+    log("error", "llm.failed", { model, status: response.status, ms: Date.now() - started });
     throw new Error(`The model request failed (${response.status}).`);
   }
 
@@ -37,7 +44,11 @@ export async function chat(messages: ChatMessage[], maxTokens: number): Promise<
     choices?: { message?: { content?: string } }[];
   };
   const content = payload.choices?.[0]?.message?.content;
-  if (!content) throw new Error("The model returned an empty response.");
+  if (!content) {
+    log("error", "llm.empty", { model, ms: Date.now() - started });
+    throw new Error("The model returned an empty response.");
+  }
+  log("info", "llm.response", { model, ms: Date.now() - started, chars: content.length });
   return content;
 }
 
@@ -79,6 +90,7 @@ async function post(url: string, key: string, body: unknown): Promise<Response> 
     });
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      log("error", "llm.timeout", { message: error.name });
       throw new Error("The model took too long to respond. Retry the build.");
     }
     throw error;
