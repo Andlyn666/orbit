@@ -29,7 +29,8 @@ Rules:
 - Use inline SVG or CSS for visuals. Make the pages distinct, responsive, and visually coherent.
 - Include each page title and meta description from the plan.
 - Write visible copy in the same language as the plan.
-- Keep CSS compact so the JSON fits in one response.`;
+- Keep CSS compact so the JSON fits in one response.
+- When asked for one page, return only that page.`;
 
 export async function generateProject(projectId: string, send: Send, complete: Complete = chat): Promise<void> {
   if (running.has(projectId)) {
@@ -71,10 +72,11 @@ export async function generateProject(projectId: string, send: Send, complete: C
       await setProjectStatus(projectId, "building");
     }
 
+    if (!versionId) versionId = await insertVersion(projectId, plan, []);
     send("agent", { agent: "kai", status: "started" });
-    const built = await buildFromPlan(plan, complete);
-    if (!versionId) versionId = await insertVersion(projectId, plan, built.files);
-    else await updateVersionFiles(versionId, built.files);
+    const built = await buildFromPlan(plan, detail.version?.files ?? [], complete, async (files) => {
+      await updateVersionFiles(versionId!, files);
+    });
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready", plan.title);
     send("agent", { agent: "kai", status: "done" });
@@ -113,17 +115,7 @@ export async function reviseProject(projectId: string, instruction: string, send
     await setProjectStatus(projectId, "revising");
     await addMessage(projectId, "user", text);
     send("agent", { agent: "kai", status: "started" });
-    const raw = await complete(
-      [
-        { role: "system", content: BUILDER_SYSTEM },
-        {
-          role: "user",
-          content: `Revise the site. Return every page, including pages you did not change.\n\nChange requested:\n${text}\n\nCurrent plan:\n${JSON.stringify(detail.version.plan)}\n\nCurrent files:\n${JSON.stringify(detail.version.files)}`,
-        },
-      ],
-      12000,
-    );
-    const built = assertFiles(parseModelJson(raw), detail.version.plan);
+    const built = await reviseFromPlan(detail.version.plan, detail.version.files, text, complete);
     await insertVersion(projectId, detail.version.plan, built.files);
     await addMessage(projectId, "kai", built.summary);
     await setProjectStatus(projectId, "ready");
@@ -141,13 +133,52 @@ export async function reviseProject(projectId: string, instruction: string, send
   }
 }
 
-async function buildFromPlan(plan: SitePlan, complete: Complete): Promise<{ summary: string; files: SiteFile[] }> {
+async function buildFromPlan(
+  plan: SitePlan,
+  existingFiles: SiteFile[],
+  complete: Complete,
+  onProgress: (files: SiteFile[]) => Promise<void>,
+): Promise<{ summary: string; files: SiteFile[] }> {
+  const saved = new Map(existingFiles.map((file) => [file.path, file.html]));
+  const files: SiteFile[] = [];
+  for (const page of plan.pages) {
+    const html = saved.get(page.path) ?? (await writePage(plan, page, complete));
+    saved.set(page.path, html);
+    files.push({ path: page.path, html });
+    await onProgress(files);
+  }
+  return { summary: `Built ${files.length} pages.`, files };
+}
+
+async function reviseFromPlan(plan: SitePlan, currentFiles: SiteFile[], instruction: string, complete: Complete): Promise<{ summary: string; files: SiteFile[] }> {
+  const files: SiteFile[] = [];
+  for (const page of plan.pages) {
+    const current = currentFiles.find((file) => file.path === page.path);
+    const raw = await complete(
+      [
+        { role: "system", content: BUILDER_SYSTEM },
+        {
+          role: "user",
+          content: `Change requested:\n${instruction}\n\nReturn only this page: ${page.path}\n\nSite plan:\n${JSON.stringify(plan)}\n\nCurrent page:\n${current?.html ?? ""}`,
+        },
+      ],
+      5000,
+    );
+    files.push(assertFiles(parseModelJson(raw), { ...plan, pages: [page] }).files[0]);
+  }
+  return { summary: "Updated the site.", files };
+}
+
+async function writePage(plan: SitePlan, page: SitePlan["pages"][number], complete: Complete): Promise<string> {
   const raw = await complete(
     [
       { role: "system", content: BUILDER_SYSTEM },
-      { role: "user", content: JSON.stringify(plan) },
+      {
+        role: "user",
+        content: `Build only ${page.path}. Other pages: ${plan.pages.map((item) => item.path).join(", ")}.\n\n${JSON.stringify({ title: plan.title, audience: plan.audience, brief: plan.brief, page })}`,
+      },
     ],
-    12000,
+    5000,
   );
-  return assertFiles(parseModelJson(raw), plan);
+  return assertFiles(parseModelJson(raw), { ...plan, pages: [page] }).files[0].html;
 }
