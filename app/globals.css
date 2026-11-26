@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: #121212;
+  color: #ffffff;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+button,
+textarea,
+select,
+a {
+  font: inherit;
+}
+
+::selection {
+  background: #3b82f6;
+  color: #ffffff;
+}
